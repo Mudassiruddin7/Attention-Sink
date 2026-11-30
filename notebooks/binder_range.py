@@ -366,7 +366,13 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                           "train_queries": TRAIN_QUERIES, "probe_kind": probe,
                           "dense_early": True,
                           "eval_every": max(500, steps // 12), "eval_items": 256,
-                          "ckpt_every": max(500, min(2000, steps // 20))},
+                          # Small models checkpoint often and send it every time. The
+                          # first upload used to land about eight minutes in, and
+                          # sessions have been ending before that, so every run restarted
+                          # from zero however many times it was tried. A 90 MB state
+                          # every few minutes is cheap next to losing the run.
+                          "ckpt_every": (200 if size in ("xs", "s")
+                                         else max(500, min(2000, steps // 20)))},
                 "eval": {"kinds": kinds, "lengths": EVAL_LENGTHS, "n_items": EVAL_ITEMS,
                          "ablate_items": 256, "band_kinds": [probe],
                          "band_length": 4096, "band_items": BAND_ITEMS,
@@ -374,12 +380,20 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                          "rows_items": 48},
                 "overhead": {"lengths": [SEQ_LEN, 4096], "batch": 4},
                 "ablate": True, "bands": True, "mechanism": True,
-                "ckpt_sync_every": 2,
+                # every checkpoint for the small rungs, every fourth for the big ones
+                # whose state is half a gigabyte
+                "ckpt_sync_every": 1 if size in ("xs", "s") else 4,
                 "persist": True, "store": STORE, "ckpt_sync_mb": 600}
 
     _ = restored                 # ordering: decide what is missing after the restore
     _ready = gate_result["passed"] and gpu != "cpu"
-    jobs = ([_spec(b, design, seed) for b in PLAN
+    def _tagged(b, design, seed):
+        j = _spec(b, design, seed)
+        j["tier"] = b["tier"]          # so the pool can run the paper's runs first
+        j["block"] = b["name"]
+        return j
+
+    jobs = ([_tagged(b, design, seed) for b in PLAN
              for design in b["designs"] for seed in b["seeds"]] if _ready else [])
     mo.md(f"**{len(jobs)} runs queued.** Finished runs are skipped on a re-run, so a "
           "reclaimed sandbox costs the minutes since the last checkpoint and nothing else."
@@ -488,10 +502,12 @@ def _(CONCURRENCY, OUT, SESSION_HOURS, bundle, jobs, json, minutes_for, os, root
         return minutes_for(job["train"]["size"], job["train"]["design"],
                            job["train"]["steps"]) or 0
 
-    # Shortest first. The session can end without warning, so the thing to maximise is
-    # runs that have actually landed, not runs that are under way. Taking the longest
-    # first cost a whole session for nothing: six runs in flight, none finished.
-    _pending.sort(key=_minutes)
+    # Tier first, then shortest. The session can end without warning, so within a tier
+    # the thing to maximise is runs that have landed rather than runs under way. But
+    # sorting on duration alone starves the tier that matters: the cheapest designs in
+    # the plan are the ones tier 3 uses as controls, and a session spent on those while
+    # the paper's own comparison waits is a session wasted on the wrong thing.
+    _pending.sort(key=lambda j: (j.get("tier", 9), _minutes(j)))
     _running = {}                 # proc -> (job, log handle, log path, start time)
 
     def _cap(size):
@@ -535,8 +551,9 @@ def _(CONCURRENCY, OUT, SESSION_HOURS, bundle, jobs, json, minutes_for, os, root
             cwd=str(root), stdout=_fh, stderr=subprocess.STDOUT,
             env={**os.environ, "PYTHONUNBUFFERED": "1"})
         _running[proc] = (job, _fh, _log, time.time())
-        print(f"  [start] {job['tag']}  (about {_minutes(job):.0f} min, "
-              f"{len(_running)} in flight)", flush=True)
+        print(f"  [start] t{job.get('tier', '?')} {job['tag']}  "
+              f"(about {_minutes(job):.0f} min, {len(_running)} in flight)",
+              flush=True)
 
     print(f"{len(_pending)} runs to do, {CONCURRENCY} at a time", flush=True)
     while _pending or _running:
