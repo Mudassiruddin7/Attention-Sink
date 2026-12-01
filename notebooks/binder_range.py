@@ -176,6 +176,8 @@ def _():
     CONCURRENCY = 5
 
     TASK_RATE, TRAIN_QUERIES = 0.8, 8
+    # Bump when a task changes in a way that invalidates records already made under it.
+    TASK_VERSION = {"kv_intext": "v2"}
     EVAL_ITEMS, BAND_ITEMS = 512, 384
     # 16384 is 16x the training length. Two global layers at that length still fit, since
     # the linear layers are chunked and only the softmax rows grow.
@@ -277,7 +279,8 @@ def _():
     return (BAND_ITEMS, BATCH, CONCURRENCY, EVAL_ITEMS, EVAL_LENGTHS, GATE_STEPS,
             GATE_THRESHOLD,
             OUT, PLAN, Path, RELEASED, SEQ_LEN, SESSION_HOURS, STEPS, TASKS, TASK_RATE,
-            TOKENS_PER_RUN, TRAIN_QUERIES, arch, corpus, gpu, json, np, os, root,
+            TASK_VERSION, TOKENS_PER_RUN, TRAIN_QUERIES, arch, corpus, gpu, json, np,
+            os, root,
             runner, shutil, subprocess, sys, time, torch, use_repo)
 
 
@@ -340,7 +343,8 @@ def _(GATE_STEPS, GATE_THRESHOLD, OUT, corpus_meta, json, runner, store, torch):
 
 @app.cell
 def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, STORE,
-      TASKS, TASK_RATE, TRAIN_QUERIES, corpus_cfg, gate_result, gpu, mo, restored):
+      TASKS, TASK_RATE, TASK_VERSION, TRAIN_QUERIES, corpus_cfg, gate_result, gpu, mo,
+      restored):
     """One job specification per run. Nothing is trained here."""
     def _spec(b, design, seed):
         size, probe = b["size"], b["probe"]
@@ -349,7 +353,13 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
         # only in the task share or the corpus cannot overwrite each other's record.
         tag = f"{size}_{design}_s{seed}"
         if probe != "kv_vargap":
-            tag += f"_{probe}"
+            # The version goes in the name so a task that changed cannot be confused with
+            # the records made before it changed. kv_intext is at v2 because the first
+            # version handed every key its own continuation, which made it answerable by
+            # reading on instead of looking anything up; records from v1 keep their old
+            # names, are skipped rather than deleted, and will not be mistaken for these.
+            version = TASK_VERSION.get(probe)
+            tag += f"_{probe}" + (f"_{version}" if version else "")
         if b["task_rate"] != 0.8:
             tag += f"_tr{int(b['task_rate'] * 100)}"
         if b["corpus"] != "wikitext103":
