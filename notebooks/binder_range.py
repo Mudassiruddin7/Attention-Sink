@@ -168,12 +168,12 @@ def _():
     # sandboxes have been reported reclaimed much sooner, so this is deliberately short
     # and the run loop leans on checkpoints instead: a run uploads its state every second
     # evaluation and picks up where it stopped when the notebook is run again.
-    SESSION_HOURS = 3.0
+    SESSION_HOURS = 5.0
     # How many runs share the card. A run of the 7.5M rung peaks at about 13.7 GB and the
     # card has 96, and the step time says the bottleneck is kernel launches rather than
     # arithmetic, so runs overlap well. Nothing about any run's recipe changes. Lower this
     # if the projection shows peak memory climbing towards the card.
-    CONCURRENCY = 5
+    CONCURRENCY = 7
 
     TASK_RATE, TRAIN_QUERIES = 0.8, 8
     # Bump when a task changes in a way that invalidates records already made under it.
@@ -189,7 +189,7 @@ def _():
     # fewer: tier 1 is the paper, and each tier after it closes one more of the objections
     # the earlier draft could not answer. Every block names its own size, probe, task
     # share, corpus and budget, so a tier can change one thing without disturbing another.
-    TIERS = "123456"
+    TIERS = "23"
 
     PLAIN = ["global_last", "bkf_conv4"]
     FACTORIAL = ["global_last", "global_first", "bkl_conv4", "bkf_conv4"]
