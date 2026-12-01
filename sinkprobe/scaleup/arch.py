@@ -51,12 +51,18 @@ DESIGNS: Dict[str, Dict] = {
     "global_third":  dict(layout="LLSL", bind="none", rope=False),
     "bk2_conv4":     dict(layout="LSLL", bind="conv", width=4, rope=False),
     "bk3_conv4":     dict(layout="LLSL", bind="conv", width=4, rope=False),
-    # Controls for "a convolution helps for some other reason than binding keys".
-    # frozen keeps a random convolution and never trains it, so any gain is the locality
-    # prior and not something learned. noncausal lets it read the future, which a
-    # left-to-right lookup cannot use.
+    # Control for "a convolution helps for some other reason than binding keys": a random
+    # convolution that is never trained, so any gain is the locality prior and not
+    # something the layer learned.
     "bkf_conv4_frozen":    dict(layout="SLLL", bind="conv", width=4, rope=False,
                                freeze=True),
+    # NOT a control for binding. A centred convolution at position t mixes in position
+    # t+1, and under teacher forcing t+1 holds the answer, so this design reads the label
+    # rather than retrieving anything. Measured: 1.000 at every distance out to a gap of
+    # 64, which a four-wide window cannot bridge by binding. It is kept as a positive
+    # control on the evaluation, since a model that can see the answer ought to score
+    # 1.000 and this one does. Whether causality matters for binding cannot be asked this
+    # way, because any non-causal mixer leaks the next token.
     "bkf_conv4_noncausal": dict(layout="SLLL", bind="conv", width=4, rope=False,
                                causal=False),
     # A different linear layer, to say whether any of this is specific to the delta rule.

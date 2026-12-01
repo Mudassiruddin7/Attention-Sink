@@ -238,7 +238,24 @@ class LongContextTask:
         if len(spans) < n_total:              # a degenerate window: fall back to symbols
             return self._kv(body_len, rng)
         keys = [text[s:s + kb].copy() for s in spans]
-        values = np.array([int(text[s + kb]) for s in spans], dtype=np.int64)
+        # The byte that follows each key span in the source text. Handing a key its own
+        # continuation would make the whole thing answerable by language modelling, with
+        # no lookup anywhere: the first version did exactly that and every design scored
+        # about 0.89 flat at every distance, which is what reading on rather than
+        # retrieving looks like. Rotating the assignment keeps the answers ordinary text
+        # bytes, and keeps the target identifiable, since the separator still says where
+        # it is and each key still occurs once, but no key predicts its own value.
+        natural = np.array([int(text[s + kb]) for s in spans], dtype=np.int64)
+        shift = 1 + int(rng.integers(0, max(1, n_total - 1)))
+        values = np.roll(natural, shift)
+        if n_total > 1 and np.any(values == natural):
+            # a rotation can still land a byte on itself where the text repeats; nudge
+            # only those, so the rest of the assignment is left alone
+            clash = np.flatnonzero(values == natural)
+            for i in clash:
+                alt = [v for v in natural if v != natural[i]]
+                if alt:
+                    values[i] = alt[int(rng.integers(0, len(alt)))]
         gaps = rng.integers(c.gap_min, c.gap_max + 1, size=n_total)
         blocks, cursor = [], 0
         for i in range(n_total):
