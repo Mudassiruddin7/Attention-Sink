@@ -185,11 +185,11 @@ def _():
     TASKS = ["kv_vargap", "kv_multikey", "multi_hop", "freq_sym", "span_copy"]
 
     # ---------------------------------------------------------------- the plan
-    # Tiers, in the order they earn their hours. Set TIERS to a prefix of "123456" to run
+    # Tiers, in the order they earn their hours. Set TIERS to any subset of "1234567" to run
     # fewer: tier 1 is the paper, and each tier after it closes one more of the objections
     # the earlier draft could not answer. Every block names its own size, probe, task
     # share, corpus and budget, so a tier can change one thing without disturbing another.
-    TIERS = "23"
+    TIERS = "7"
 
     PLAIN = ["global_last", "bkf_conv4"]
     FACTORIAL = ["global_last", "global_first", "bkl_conv4", "bkf_conv4"]
@@ -246,6 +246,19 @@ def _():
         # Twice the budget, to say whether a design that had not crossed by 300M simply
         # had not got there yet. This is the only thing that separates slow from unable.
         block(5, "R long budget", "s", PLAIN, [0], tokens=1_200_000_000),
+        # --- tier 7: a third and fourth seed where there were only two ----------
+        # Everything above ran at two seeds except the 2x2, and three claims now rest on
+        # those two: that learnability falls off as the window widens (1/2, 0/2, 0/2, 1/2
+        # across widths 6, 8, 16, 32, which is no evidence either way), that a frozen
+        # convolution does nothing, and that the window disappears once the alphabets are
+        # shared or the keys are real text. Two more seeds each is the cheapest thing in
+        # the plan that changes what can be said.
+        block(7, "S widths again", "s",
+              ["bkf_conv6", "bkf_conv8", "bkf_conv16", "bkf_conv32"], [2, 3]),
+        block(7, "T frozen again", "s", ["bkf_conv4_frozen", "multi_first"], [2, 3]),
+        block(7, "U second place", "s", ["global_second", "bk2_conv4"], [2, 3]),
+        block(7, "V shared pool", "s", PLAIN, [2, 3], probe="kv_shared"),
+        block(7, "W real text", "s", PLAIN, [2, 3], probe="kv_intext"),
     ]
     PLAN = [b for b in PLAN if str(b["tier"]) in TIERS]
 
