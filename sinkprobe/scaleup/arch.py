@@ -72,6 +72,14 @@ DESIGNS: Dict[str, Dict] = {
     # Content-chosen spans, kept so the earlier comparison can be repeated.
     "dyn_first":     dict(layout="SLLL", bind="dyn", width=16, rope=False),
     "dyn_last":      dict(layout="LLLS", bind="dyn", width=16, rope=False),
+    # Which side of the pair the binding has to sit on. A lookup from key to value can
+    # only use a position whose key window holds the key and whose value window holds
+    # the value; the value comes after the key, so only the key window can bridge them.
+    # Predicted before running: keys only behaves like both, values only like none.
+    "bkf_conv4_konly":     dict(layout="SLLL", bind="conv", width=4, rope=False,
+                               sides="k"),
+    "bkf_conv4_vonly":     dict(layout="SLLL", bind="conv", width=4, rope=False,
+                               sides="v"),
     # Fixed taps at several offsets: a window with holes in it, which separates "reaches
     # far" from "reaches everything in between".
     "multi_first":   dict(layout="SLLL", bind="multi", rope=False),
@@ -133,7 +141,8 @@ def build(cfg: ArchConfig) -> Tuple[TinyLM, ModelConfig]:
                 blk.mix = BoundAttention(d_model, n_heads, rope=spec["rope"], gate=True,
                                          logn_ref=cfg.logn_ref, bind=spec["bind"],
                                          width=spec.get("width", 4),
-                                         causal=spec.get("causal", True))
+                                         causal=spec.get("causal", True),
+                                         sides=spec.get("sides", "kv"))
         if spec.get("freeze"):
             # Random and left alone, so the comparison isolates the locality prior from
             # anything the convolution could have learned.

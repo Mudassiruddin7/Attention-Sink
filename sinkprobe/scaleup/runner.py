@@ -24,6 +24,7 @@ from .arch import ArchConfig, binder_reach, build, describe
 from .corpus import ByteWindows, CorpusConfig, ensure_corpus
 from .evaluate import evaluate_suite, gap_bands, score
 from .mechanism import probe_all
+from .review import probe_review
 from .overhead import forward_cost
 from .persist import ResultStore
 from .tasks import LongContextTask, easy_config, study_config
@@ -205,6 +206,28 @@ def run_job(spec: Dict) -> Dict:
             reach, n_items=ev.get("mechanism_items", 256),
             rows_items=ev.get("rows_items", 32), gap_max=cfg.gap_max, amp=cfg.amp,
             verbose=verbose)
+    # The tests a review of the first draft asked for: which side of the binding carries
+    # the key, patching with its controls, removing and adding the key's term by hand,
+    # interference between pairs at a fixed distance, and whether the key can be read off
+    # the value position at all. All test time, all on this model's weights.
+    if spec.get("review", False):
+        if verbose:
+            print("review tests", flush=True)
+        record["review"] = probe_review(
+            model, val_w, ev.get("mechanism_kind", "kv_vargap"), cfg.seq_len, device,
+            reach, n_items=ev.get("review_items", 256),
+            band_length=ev.get("band_length", 4096),
+            band_items=ev.get("review_band_items", 128), gap_max=cfg.gap_max,
+            amp=cfg.amp, verbose=verbose)
+    # Keep the trained weights. Earlier runs dropped them with the checkpoint, so nothing
+    # could be asked of a model after its run ended; 15 MB at half precision is cheap.
+    if spec.get("keep_weights", False):
+        wpath = out_dir / f"{spec['tag']}.weights.pt"
+        torch.save({k: v.detach().to("cpu", torch.float16) if v.is_floating_point()
+                    else v.detach().cpu() for k, v in model.state_dict().items()}, wpath)
+        record["weights_file"] = wpath.name
+        if store is not None:
+            store.put(wpath, wpath.name)
     oh = spec.get("overhead", {})
     record["forward_cost"] = forward_cost(model, device, oh.get("lengths", lengths),
                                           oh.get("batch", 4), amp=cfg.amp,

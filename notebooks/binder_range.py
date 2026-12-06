@@ -189,7 +189,7 @@ def _():
     # fewer: tier 1 is the paper, and each tier after it closes one more of the objections
     # the earlier draft could not answer. Every block names its own size, probe, task
     # share, corpus and budget, so a tier can change one thing without disturbing another.
-    TIERS = "7"
+    TIERS = "8"
 
     PLAIN = ["global_last", "bkf_conv4"]
     FACTORIAL = ["global_last", "global_first", "bkl_conv4", "bkf_conv4"]
@@ -201,10 +201,10 @@ def _():
     OTHER_LINEAR = ["global_last_nodelta", "bkf_conv4_nodelta"]
 
     def block(tier, name, size, designs, seeds, probe="kv_vargap", task_rate=0.8,
-              corpus="wikitext103", tokens=300_000_000):
+              corpus="wikitext103", tokens=300_000_000, kinds=None):
         return {"tier": tier, "name": name, "size": size, "designs": designs,
                 "seeds": seeds, "probe": probe, "task_rate": task_rate,
-                "corpus": corpus, "tokens": tokens}
+                "corpus": corpus, "tokens": tokens, "kinds": kinds}
 
     PLAN = [
         # --- tier 1: the paper -------------------------------------------------
@@ -259,6 +259,29 @@ def _():
         block(7, "U second place", "s", ["global_second", "bk2_conv4"], [2, 3]),
         block(7, "V shared pool", "s", PLAIN, [2, 3], probe="kv_shared"),
         block(7, "W real text", "s", PLAIN, [2, 3], probe="kv_intext"),
+        # --- tier 8: what the review asked for -----------------------------------
+        # Every run here also runs the review tests (review.py) and keeps its weights.
+        # Which side of the binding carries the key. Predicted before running: binding
+        # the keys alone gives the same window as binding both; binding the values alone
+        # gives no lookup at any distance.
+        block(8, "X key side, value side", "s", ["bkf_conv4_konly", "bkf_conv4_vonly"],
+              [0, 1, 2, 3]),
+        # Four new seeds of the main design: more runs on the edge, and the first with
+        # weights kept, so the surgery tests run on the model the paper is about.
+        block(8, "Y main design again", "s", ["bkf_conv4"], [4, 5, 6, 7]),
+        # One shared pool of symbols for keys and values, in the full five-task mixture.
+        # The earlier shared-pool runs mixed it with kv_vargap alone and nothing learned
+        # either task; this keeps every other part of the main recipe.
+        block(8, "Z shared pool, full mix", "s", ["bkf_conv4"], [0, 1, 2, 3],
+              probe="kv_shared",
+              kinds=["kv_shared", "kv_multikey", "multi_hop", "freq_sym", "span_copy"]),
+        # Less retrieval supervision. Where the edge sits should not depend on it; whether
+        # the lookup is learned may.
+        block(8, "AA task share 50%", "s", ["bkf_conv4"], [0, 1], task_rate=0.5),
+        block(8, "AB task share 20%", "s", ["bkf_conv4"], [0, 1], task_rate=0.2),
+        # Width 16 learned in none of four seeds. Two more, so 0 of 4 is not the only
+        # number there is.
+        block(8, "AC width 16 again", "s", ["bkf_conv16"], [4, 5]),
     ]
     PLAN = [b for b in PLAN if str(b["tier"]) in TIERS]
 
@@ -380,6 +403,9 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
         if b["tokens"] != 300_000_000:
             tag += f"_{b['tokens'] // 1_000_000}M"
         kinds = TASKS if probe == "kv_vargap" else [probe, "kv_vargap"]
+        if b.get("kinds"):
+            kinds = list(b["kinds"])
+            tag += f"_mix{len(kinds)}"
         c_cfg = {**corpus_cfg, "name": b["corpus"]}
         return {"tag": tag, "out_dir": str(OUT), "corpus": c_cfg,
                 "train": {"size": size, "design": design, "seed": seed,
@@ -403,6 +429,8 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                          "rows_items": 48},
                 "overhead": {"lengths": [SEQ_LEN, 4096], "batch": 4},
                 "ablate": True, "bands": True, "mechanism": True,
+                # tier 8 onwards: the review tests, and the weights kept afterwards
+                "review": b["tier"] >= 8, "keep_weights": b["tier"] >= 8,
                 # every checkpoint for the small rungs, every fourth for the big ones
                 # whose state is half a gigabyte
                 "ckpt_sync_every": 1 if size in ("xs", "s") else 4,

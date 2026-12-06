@@ -321,7 +321,7 @@ class BoundAttention(nn.Module):
     def __init__(self, d_model: int, n_heads: int, rope: bool = False, qk_norm: bool = True,
                  gate: bool = True, logn_ref: int = 256, bind: str = "conv", width: int = 4,
                  offsets: Sequence[int] = (1, 2, 4, 8, 16), embed_skip: bool = False,
-                 emb_store: Dict | None = None, causal: bool = True):
+                 emb_store: Dict | None = None, causal: bool = True, sides: str = "kv"):
         super().__init__()
         self.h, self.dh = n_heads, d_model // n_heads
         self.rope, self.logn_ref = rope, logn_ref
@@ -330,8 +330,13 @@ class BoundAttention(nn.Module):
         self.q_norm = RMSNorm(self.dh) if qk_norm else None
         self.k_norm = RMSNorm(self.dh) if qk_norm else None
         self.gate = nn.Linear(d_model, d_model, bias=False) if gate else None
-        self.bind_k = Binder(d_model, n_heads, bind, width, offsets, causal=causal)
-        self.bind_v = Binder(d_model, n_heads, bind, width, offsets, causal=causal)
+        # sides says which stream is bound. A forward lookup needs the key carried into
+        # the value's position, so binding only the values should not produce one;
+        # binding only the keys should produce the same window as binding both.
+        self.bind_k = Binder(d_model, n_heads, bind if "k" in sides else "none",
+                             width, offsets, causal=causal)
+        self.bind_v = Binder(d_model, n_heads, bind if "v" in sides else "none",
+                             width, offsets, causal=causal)
         self.embed_skip = embed_skip
         self.emb_store = emb_store
         if embed_skip:
