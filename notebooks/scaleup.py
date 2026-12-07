@@ -206,7 +206,7 @@ def _(OUT, mo, os, token_input):
     store = make_store(**STORE)
     mo.stop(not store.enabled, mo.md(_nl.join([
         "## Waiting for the token", "",
-        "molab deletes whatever a run writes when the session ends, so nothing below "
+        "The server deletes whatever a run writes when the session ends, so nothing below "
         "runs until there is somewhere to keep the results. Paste a token in the field "
         "above and the sweep starts on its own.", "",
         "The token is never written to this notebook or to the repository."])))

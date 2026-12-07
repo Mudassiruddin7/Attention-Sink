@@ -248,15 +248,24 @@ class Binder(nn.Module):
     """
 
     def __init__(self, d_model: int, n_heads: int, mode: str = "conv",
-                 width: int = 4, offsets: Sequence[int] = (1, 2, 4, 8, 16)):
+                 width: int = 4, offsets: Sequence[int] = (1, 2, 4, 8, 16),
+                 causal: bool = True):
         super().__init__()
         assert mode in ("none", "conv", "multi", "dyn")
         self.mode, self.h, self.d = mode, n_heads, d_model
         self.width = width
         self.offsets = tuple(offsets)
+        self.causal = causal
+        self.enabled = True          # test-time switch, see forward
+        self.patch = None            # a mixed-in term supplied from outside
         if mode == "conv":
+            # A causal convolution is left-padded and then truncated, so a position only
+            # ever mixes in earlier ones. Centring the padding instead lets it read the
+            # future, which cannot help a lookup that has to run left to right and is
+            # therefore the control for "a convolution helps for some other reason".
+            pad = (width - 1) if causal else (width // 2)
             self.conv = nn.Conv1d(d_model, d_model, width, groups=d_model,
-                                  padding=width - 1, bias=False)
+                                  padding=pad, bias=False)
         elif mode == "multi":
             self.taps = nn.Parameter(torch.zeros(len(self.offsets), d_model))
         elif mode == "dyn":
@@ -267,17 +276,30 @@ class Binder(nn.Module):
             nn.init.zeros_(self.gate.bias)
 
     def forward(self, z: torch.Tensor, x: torch.Tensor, collect: bool = False):
-        """z is the key or value stream (B, T, D); x is the layer input."""
-        if self.mode == "none":
+        """z is the key or value stream (B, T, D); x is the layer input.
+
+        `enabled` is a test-time switch: setting it False leaves the stream untouched,
+        which removes the binding without touching any other weight. `patch` replaces
+        the mixed-in term with one supplied from outside, for a cross-item patch.
+        """
+        if self.mode == "none" or not self.enabled:
             return z, None
+        if self.patch is not None:
+            return z + self.patch.to(z.dtype), None
+        term, off = self.mix_term(z, x, collect=collect)
+        return z + term, off
+
+    def mix_term(self, z: torch.Tensor, x: torch.Tensor, collect: bool = False):
+        """Just the part the binder adds, so it can be read, zeroed or swapped."""
         b, t, d = z.shape
         if self.mode == "conv":
-            return z + self.conv(z.transpose(1, 2))[..., :t].transpose(1, 2), None
+            out = self.conv(z.transpose(1, 2))
+            return out[..., :t].transpose(1, 2), None
         if self.mode == "multi":
-            out = z
+            term = torch.zeros_like(z)
             for i, o in enumerate(self.offsets):
-                out = out + self.taps[i] * F.pad(z, (0, 0, o, 0))[:, :t]
-            return out, None
+                term = term + self.taps[i] * F.pad(z, (0, 0, o, 0))[:, :t]
+            return term, None
         w = self.width
         p = self.sel(x).view(b, t, self.h, w).softmax(-1)                   # offsets 1..W
         g = torch.sigmoid(self.gate(x)).view(b, t, self.h, 1)
@@ -285,7 +307,7 @@ class Binder(nn.Module):
         window = F.pad(z, (0, 0, w, 0))[:, :t + w - 1].unfold(1, w, 1).flip(-1)
         window = window.reshape(b, t, self.h, d // self.h, w)
         mix = torch.einsum("bthdw,bthw->bthd", window, p * g)
-        return z + mix.reshape(b, t, d), (p.detach() if collect else None)
+        return mix.reshape(b, t, d), (p.detach() if collect else None)
 
 
 class BoundAttention(nn.Module):
@@ -299,7 +321,7 @@ class BoundAttention(nn.Module):
     def __init__(self, d_model: int, n_heads: int, rope: bool = False, qk_norm: bool = True,
                  gate: bool = True, logn_ref: int = 256, bind: str = "conv", width: int = 4,
                  offsets: Sequence[int] = (1, 2, 4, 8, 16), embed_skip: bool = False,
-                 emb_store: Dict | None = None):
+                 emb_store: Dict | None = None, causal: bool = True, sides: str = "kv"):
         super().__init__()
         self.h, self.dh = n_heads, d_model // n_heads
         self.rope, self.logn_ref = rope, logn_ref
@@ -308,8 +330,13 @@ class BoundAttention(nn.Module):
         self.q_norm = RMSNorm(self.dh) if qk_norm else None
         self.k_norm = RMSNorm(self.dh) if qk_norm else None
         self.gate = nn.Linear(d_model, d_model, bias=False) if gate else None
-        self.bind_k = Binder(d_model, n_heads, bind, width, offsets)
-        self.bind_v = Binder(d_model, n_heads, bind, width, offsets)
+        # sides says which stream is bound. A forward lookup needs the key carried into
+        # the value's position, so binding only the values should not produce one;
+        # binding only the keys should produce the same window as binding both.
+        self.bind_k = Binder(d_model, n_heads, bind if "k" in sides else "none",
+                             width, offsets, causal=causal)
+        self.bind_v = Binder(d_model, n_heads, bind if "v" in sides else "none",
+                             width, offsets, causal=causal)
         self.embed_skip = embed_skip
         self.emb_store = emb_store
         if embed_skip:
@@ -319,7 +346,9 @@ class BoundAttention(nn.Module):
             if isinstance(m, nn.Linear):
                 nn.init.normal_(m.weight, std=0.02)
 
-    def forward(self, x: torch.Tensor, collect: bool = False):
+    def project(self, x: torch.Tensor, collect: bool = False):
+        """Queries, keys and values as (B, H, T, dh), after binding. One source of truth,
+        so a probe that recomputes attention rows sees exactly what the layer saw."""
         b, t, d = x.shape
         src = x
         if self.embed_skip and self.emb_store is not None and "e" in self.emb_store:
@@ -336,6 +365,11 @@ class BoundAttention(nn.Module):
             visible = torch.arange(1, t + 1, device=x.device, dtype=torch.float32)
             lam = torch.clamp(visible.log() / math.log(self.logn_ref), min=1.0)
             q = q * lam.to(q.dtype).view(1, 1, t, 1)
+        return q, k, v, off
+
+    def forward(self, x: torch.Tensor, collect: bool = False):
+        b, t, d = x.shape
+        q, k, v, off = self.project(x, collect=collect)
 
         aux = {}
         if collect:

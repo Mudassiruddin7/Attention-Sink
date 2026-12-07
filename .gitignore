@@ -12,3 +12,5 @@ results/logs/kimi_k3_pages41_47.txt
 # paper sources and drafts stay local until after review
 paper/
 research_statement.txt
+*.weights.pt
+*.state.pt

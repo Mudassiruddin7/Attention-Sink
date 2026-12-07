@@ -1,5 +1,5 @@
 softmax         B= 32 amp=0    74.1 ms   110498 tok/s peak    800 MiB
-C:\Users\mohdm\Downloads\ICLR2027 - Copy\sinkprobe-release\sinkprobe\.venv\Lib\site-packages\torch\nn\functional.py:2954: UserWarning: Mismatch dtype between input and weight: input dtype = struct c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\pytorch\aten\src\ATen\native\layer_norm.cpp:347.)
+<local path> - Copy\sinkprobe-release\sinkprobe\.venv\Lib\site-packages\torch\nn\functional.py:2954: UserWarning: Mismatch dtype between input and weight: input dtype = struct c10::BFloat16, weight dtype = float, Cannot dispatch to fused implementation. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\pytorch\aten\src\ATen\native\layer_norm.cpp:347.)
   return torch.rms_norm(input, normalized_shape, weight, eps)
 softmax         B= 32 amp=1    52.1 ms   157167 tok/s peak    604 MiB
 gate            B= 32 amp=0    76.7 ms   106819 tok/s peak    866 MiB

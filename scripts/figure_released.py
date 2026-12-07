@@ -3,7 +3,7 @@
     python scripts/figure_released.py
 
 Reads   notebooks/internals_v4.json, notebooks/probes_v4.json,
-        notebooks/colab_prodscale_probe_v3.ipynb (executed; its printed output)
+        legacy/notebooks/colab_prodscale_probe_v3.ipynb (executed; its printed output)
 Writes  paper/figures/released_sink_vs_probes.pdf (and .png),
         paper/generated/table_released.tex, results/summary_released.json
 
@@ -25,7 +25,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 NB = "notebooks"
-V3_NOTEBOOK = f"{NB}/colab_prodscale_probe_v3.ipynb"
+V3_NOTEBOOK = "legacy/notebooks/colab_prodscale_probe_v3.ipynb"
 ORDER = ["HuggingFaceTB/SmolLM2-360M", "Qwen/Qwen2.5-0.5B", "Qwen/Qwen2.5-1.5B",
          "Qwen/Qwen3-0.6B-Base", "Qwen/Qwen3-1.7B-Base"]
 SHORT = {"HuggingFaceTB/SmolLM2-360M": "SmolLM2-360M", "Qwen/Qwen2.5-0.5B": "Qwen2.5-0.5B",
