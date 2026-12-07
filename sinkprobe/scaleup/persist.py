@@ -147,7 +147,7 @@ class HfStore(_Store):
             self._ensure()
             self._hub().upload_file(path_or_fileobj=str(local), path_in_repo=remote,
                                     repo_id=self.repo, repo_type="dataset",
-                                    commit_message=f"result: {remote}")
+                                    commit_message="Add one run record")
             if self.verbose:
                 print(f"    kept {remote} ({local.stat().st_size / 1e3:.0f} KB)", flush=True)
             return True
@@ -209,7 +209,7 @@ class HfStore(_Store):
         try:
             self._hub().delete_file(f"{self.prefix}/{name}", repo_id=self.repo,
                                     repo_type="dataset",
-                                    commit_message=f"tidy: {name}")
+                                    commit_message="Remove a finished checkpoint")
             return True
         except Exception:                                 # noqa: BLE001 - absent is fine
             return False
@@ -287,7 +287,7 @@ class GithubStore(_Store):
         remote = f"{self.prefix}/{name or local.name}".strip("/")
         try:
             self._ensure_branch()
-            payload = {"message": f"result: {remote}", "branch": self.branch,
+            payload = {"message": "Add one run record", "branch": self.branch,
                        "content": base64.b64encode(local.read_bytes()).decode()}
             try:
                 existing = self._call(
@@ -352,7 +352,7 @@ class GithubStore(_Store):
             entry = self._call(
                 "GET", f"/repos/{self.repo}/contents/{self.prefix}/{name}?ref={self.branch}")
             self._call("DELETE", f"/repos/{self.repo}/contents/{self.prefix}/{name}",
-                       {"message": f"tidy: {name}", "sha": entry["sha"],
+                       {"message": "Remove a finished checkpoint", "sha": entry["sha"],
                         "branch": self.branch})
             return True
         except (urllib.error.HTTPError, urllib.error.URLError, OSError, KeyError):
