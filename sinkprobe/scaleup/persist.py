@@ -1,13 +1,13 @@
 """Get each result off the machine, and get earlier results back onto it.
 
-molab keeps only files that arrived through its file browser, so whatever a run writes to
+The GPU server keeps only files that arrived through its file browser, so whatever a run writes to
 disk is deleted when the session shuts down: twelve GPU hours of finished runs disappeared
 that way once. Every finished run is therefore uploaded the moment it exists, and a new
 session pulls back what previous sessions finished, so the sweep makes progress across
 sessions instead of starting over.
 
 The token is read from the environment, never from a file in this repository, because this
-repository is public. In molab it goes in the secrets pane as HF_TOKEN.
+repository is public. On the server it goes in the secrets pane as HF_TOKEN.
 
 Everything here is free-tier: a result is tens of kilobytes, uploads are ordinary commits
 to a dataset repository, and nothing is downloaded that is already on disk.
@@ -113,7 +113,7 @@ class HfStore(_Store):
 
     def _hub(self):
         if self._api is None:
-            from huggingface_hub import HfApi            # present in molab
+            from huggingface_hub import HfApi            # installed on the server
             self._api = HfApi(token=self.token)
         return self._api
 

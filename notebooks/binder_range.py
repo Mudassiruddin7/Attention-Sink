@@ -164,7 +164,7 @@ def _():
     STEPS = TOKENS_PER_RUN // (SEQ_LEN * BATCH)
     GATE_STEPS, GATE_THRESHOLD = 10_000, 0.5
     # Stop starting new runs this far into the session, so it ends with a complete zip
-    # rather than being cut off mid-run. molab documents a 12-hour lifetime, but GPU
+    # rather than being cut off mid-run. The server documents a 12-hour lifetime, but GPU
     # sandboxes have been reported reclaimed much sooner, so this is deliberately short
     # and the run loop leans on checkpoints instead: a run uploads its state every second
     # evaluation and picks up where it stopped when the notebook is run again.
@@ -297,7 +297,7 @@ def _():
     _n = sum(len(b["designs"]) * len(b["seeds"]) for b in PLAN)
     if gpu == "cpu":
         print("!" * 72)
-        print("No GPU. On molab, attach one with the notebook specs button in the header,")
+        print("No GPU. Attach one with the notebook specs button in the header,")
         print("then run all again. Training on CPU here would take weeks, so the cells")
         print("below will refuse to start a run.")
         print("!" * 72)
@@ -343,7 +343,7 @@ def _(OUT, mo, os, token_input, use_repo):
     store = _make_store(**STORE)
     mo.stop(not store.enabled, mo.md(_nl.join([
         "## Waiting for the token", "",
-        "molab deletes whatever a run writes when the session ends, so nothing below runs "
+        "The server deletes whatever a run writes when the session ends, so nothing below runs "
         "until there is somewhere to keep the results. Paste a token in the field above "
         "and the sweep starts on its own.", "",
         "The token is never written to this notebook or to the repository."])))
