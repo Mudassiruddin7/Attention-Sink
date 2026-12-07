@@ -902,10 +902,10 @@ Where the claims stand (`results/logs/stats_placement.log`).
 
 ### Released checkpoints, notebook v4
 
-`notebooks/colab_prodscale_probe.ipynb`, executed on a T4 on 16 Sep 2026
+`legacy/notebooks/colab_prodscale_probe.ipynb`, executed on a T4 on 16 Sep 2026
 (transformers 5.16.1); outputs in `notebooks/internals_v4.json` and
 `notebooks/probes_v4.json`. The v3 run is kept as
-`notebooks/colab_prodscale_probe_v3.ipynb`.
+`legacy/notebooks/colab_prodscale_probe_v3.ipynb`.
 
 Sink mass, eager attention in float32, 1024 tokens of filler (probe text in
 brackets): SmolLM2-360M 0.396 (0.403), 62x uniform; Qwen2.5-0.5B 0.280
