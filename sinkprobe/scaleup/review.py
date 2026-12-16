@@ -414,17 +414,17 @@ def surgery(model, windows: ByteWindows, kind: str, device: str, reach: Optional
 @torch.no_grad()
 def load_sweep(model, windows: ByteWindows, kind: str, device: str, reach: Optional[int],
                length: int = 4096, n_items: int = 128, amp: bool = True, batch: int = 16,
-               totals: Sequence[int] = (4, 12, 24, 48)) -> Dict:
+               totals: Sequence[int] = (4, 12, 24, 48), gap_max: int = 16) -> Dict:
     """Accuracy against the number of competing pairs, at a fixed distance band."""
     if kind not in KV_KINDS:
         return {"skipped": f"{kind} is not a key-value task"}
     bands = []
     if reach is not None and reach >= 1:
         bands.append(("inside", 1, reach))
-        if reach < 16:
-            bands.append(("beyond", reach + 1, 16))
+        if reach < gap_max:
+            bands.append(("beyond", reach + 1, gap_max))
     else:
-        bands.append(("all", 1, 16))
+        bands.append(("all", 1, gap_max))
     model.eval()
     out = {"reach": reach, "cells": []}
     try:
@@ -545,7 +545,7 @@ def probe_review(model, windows: ByteWindows, kind: str, length: int, device: st
                                     length=band_length, n_items=band_items, amp=amp)),
         ("load_sweep", lambda: load_sweep(model, windows, kind, device, reach,
                                           length=band_length, n_items=band_items,
-                                          amp=amp)),
+                                          amp=amp, gap_max=gap_max)),
         ("key_probe", lambda: key_probe(model, task, length, max(128, n_items // 2),
                                         device, reach, amp=amp)),
     ]

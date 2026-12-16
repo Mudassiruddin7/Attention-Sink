@@ -43,6 +43,7 @@ DESIGNS: Dict[str, Dict] = {
     "bkf_conv6":     dict(layout="SLLL", bind="conv", width=6, rope=False),
     "bkf_conv8":     dict(layout="SLLL", bind="conv", width=8, rope=False),
     "bkf_conv16":    dict(layout="SLLL", bind="conv", width=16, rope=False),
+    "bkf_conv24":    dict(layout="SLLL", bind="conv", width=24, rope=False),
     "bkf_conv32":    dict(layout="SLLL", bind="conv", width=32, rope=False),
     # Where the global layer sits, as a map rather than a pair. Each layout holds exactly
     # one S in four, so all four have two global layers out of eight and the attention
