@@ -189,7 +189,7 @@ def _():
     # fewer: tier 1 is the paper, and each tier after it closes one more of the objections
     # the earlier draft could not answer. Every block names its own size, probe, task
     # share, corpus and budget, so a tier can change one thing without disturbing another.
-    TIERS = "8"
+    TIERS = "9"
 
     PLAIN = ["global_last", "bkf_conv4"]
     FACTORIAL = ["global_last", "global_first", "bkl_conv4", "bkf_conv4"]
@@ -200,11 +200,17 @@ def _():
                        "multi_first"]
     OTHER_LINEAR = ["global_last_nodelta", "bkf_conv4_nodelta"]
 
+    WIDE_KINDS = ["kv_vargap", "multi_hop", "freq_sym", "span_copy"]
+    WIDE_BANDS = [[1, 1], [2, 2], [3, 3], [4, 6], [7, 14], [15, 22], [23, 30],
+                  [31, 34], [35, 40], [41, 64]]
+
     def block(tier, name, size, designs, seeds, probe="kv_vargap", task_rate=0.8,
-              corpus="wikitext103", tokens=300_000_000, kinds=None):
+              corpus="wikitext103", tokens=300_000_000, kinds=None, gap_max=16,
+              bands=None):
         return {"tier": tier, "name": name, "size": size, "designs": designs,
                 "seeds": seeds, "probe": probe, "task_rate": task_rate,
-                "corpus": corpus, "tokens": tokens, "kinds": kinds}
+                "corpus": corpus, "tokens": tokens, "kinds": kinds,
+                "gap_max": gap_max, "bands": bands}
 
     PLAN = [
         # --- tier 1: the paper -------------------------------------------------
@@ -282,6 +288,20 @@ def _():
         # Width 16 learned in none of four seeds. Two more, so 0 of 4 is not the only
         # number there is.
         block(8, "AC width 16 again", "s", ["bkf_conv16"], [4, 5]),
+        # --- tier 9: what the workshop reviewers asked for --------------------
+        # Gaps up to 40 instead of 16, so the predicted edge of a width-32 binder (30)
+        # and of a width-24 one (22) fall inside the trained range and can be seen.
+        # Width 4 on the same data is the control. kv_multikey needs 1216 tokens at
+        # this gap and cannot fit, so all three use the other four task kinds. The
+        # bands are cut at every predicted edge: 2, 22 and 30.
+        block(9, "AD wide gaps", "s", ["bkf_conv32", "bkf_conv24"], [0, 1, 2, 3],
+              gap_max=40, kinds=WIDE_KINDS, bands=WIDE_BANDS),
+        block(9, "AE wide gaps control", "s", ["bkf_conv4"], [0, 1],
+              gap_max=40, kinds=WIDE_KINDS, bands=WIDE_BANDS),
+        # Text keys with the global layer first and no binder, so the comparison with
+        # the binder runs changes the binder only, not the layer order as well.
+        block(9, "AF text keys, same order", "s", ["global_first"], [0, 1, 2, 3],
+              probe="kv_intext"),
     ]
     PLAN = [b for b in PLAN if str(b["tier"]) in TIERS]
 
@@ -403,6 +423,8 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
         if b["tokens"] != 300_000_000:
             tag += f"_{b['tokens'] // 1_000_000}M"
         kinds = TASKS if probe == "kv_vargap" else [probe, "kv_vargap"]
+        if b.get("gap_max", 16) != 16:
+            tag += f"_g{b['gap_max']}"
         if b.get("kinds"):
             kinds = list(b["kinds"])
             tag += f"_mix{len(kinds)}"
@@ -411,7 +433,7 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                 "train": {"size": size, "design": design, "seed": seed,
                           "seq_len": SEQ_LEN, "batch": BATCH, "steps": steps,
                           "task_rate": b["task_rate"], "task_kinds": kinds,
-                          "gap_max": 16,
+                          "gap_max": b.get("gap_max", 16),
                           "train_queries": TRAIN_QUERIES, "probe_kind": probe,
                           "dense_early": True,
                           "eval_every": max(500, steps // 12), "eval_items": 256,
@@ -424,6 +446,7 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                                          else max(500, min(2000, steps // 20)))},
                 "eval": {"kinds": kinds, "lengths": EVAL_LENGTHS, "n_items": EVAL_ITEMS,
                          "ablate_items": 256, "band_kinds": [probe],
+                         **({"bands": b["bands"]} if b.get("bands") else {}),
                          "band_length": 4096, "band_items": BAND_ITEMS,
                          "mechanism_kind": probe, "mechanism_items": 384,
                          "rows_items": 48},
