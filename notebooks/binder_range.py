@@ -302,6 +302,12 @@ def _():
         # the binder runs changes the binder only, not the layer order as well.
         block(9, "AF text keys, same order", "s", ["global_first"], [0, 1, 2, 3],
               probe="kv_intext"),
+        # Runs that learn the window do it abruptly, anywhere from a third of the way
+        # through training to the last tenth. Width 16 learned in none of four seeds.
+        # The same four seeds with twice the budget say whether that was too little
+        # time or something the run cannot do.
+        block(9, "AG width 16, twice the budget", "s", ["bkf_conv16"], [0, 1, 2, 3],
+              tokens=600_000_000),
     ]
     PLAN = [b for b in PLAN if str(b["tier"]) in TIERS]
 
