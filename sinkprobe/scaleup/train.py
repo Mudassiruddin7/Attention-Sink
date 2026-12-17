@@ -45,6 +45,12 @@ class TrainConfig:
     task_kinds: Tuple[str, ...] = ("kv_vargap", "kv_multikey", "multi_hop",
                                    "freq_sym", "span_copy")
     gap_max: int = 16
+    # A curriculum over distance. With gap_start set, training draws gaps up to gap_start
+    # for the first widen_at of the steps, then kv_vargap alone widens to gap_max. Every
+    # other key-value task stays at gap_start throughout, so the first part is the main
+    # recipe unchanged and no task has to be dropped for length.
+    gap_start: int = 0
+    widen_at: float = 0.5
     train_queries: int = 8               # queries per training item, for a denser signal
     eval_every: int = 500
     eval_items: int = 128
@@ -102,7 +108,8 @@ class Mixture:
         self.cfg, self.windows, self.rng = cfg, windows, rng
         self.tasks: List[LongContextTask] = []
         for kind in cfg.task_kinds:
-            tcfg = easy_config(kind) if cfg.easy else study_config(kind, gap_max=cfg.gap_max)
+            wide = cfg.gap_start or cfg.gap_max
+            tcfg = easy_config(kind) if cfg.easy else study_config(kind, gap_max=wide)
             tcfg.n_queries = cfg.train_queries if kind in ("kv_vargap", "kv_multikey") else 1
             task = LongContextTask(tcfg, windows)
             if task.required_length() <= cfg.seq_len:
@@ -113,7 +120,18 @@ class Mixture:
         keep = {t.cfg.kind for t in self.tasks}
         return [k for k in self.cfg.task_kinds if k not in keep]
 
-    def next_batch(self) -> Dict[str, torch.Tensor]:
+    def gap_now(self, step: Optional[int]) -> int:
+        """Widest gap kv_vargap draws at this step. No step means the final setting."""
+        c = self.cfg
+        if c.gap_start and step is not None and step < c.widen_at * c.steps:
+            return c.gap_start
+        return c.gap_max
+
+    def next_batch(self, step: Optional[int] = None) -> Dict[str, torch.Tensor]:
+        if self.cfg.gap_start and not self.cfg.easy:
+            for t in self.tasks:
+                if t.cfg.kind == "kv_vargap":
+                    t.cfg.gap_max = self.gap_now(step)
         if self.tasks and self.rng.random() < self.cfg.task_rate:
             task = self.tasks[self.turn % len(self.tasks)]
             self.turn += 1
@@ -347,7 +365,7 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
             opt.zero_grad(set_to_none=True)
             for _ in range(cfg.accum):
                 b = {k: v.to(device, non_blocking=True)
-                     for k, v in mix.next_batch().items()}
+                     for k, v in mix.next_batch(step).items()}
                 with _autocast(device, cfg.amp):
                     logits, _ = model(b["tokens"])
                 loss, ce_ans, ce_rest = objective(logits, b)
