@@ -168,7 +168,7 @@ def _():
     # sandboxes have been reported reclaimed much sooner, so this is deliberately short
     # and the run loop leans on checkpoints instead: a run uploads its state every second
     # evaluation and picks up where it stopped when the notebook is run again.
-    SESSION_HOURS = 5.0
+    SESSION_HOURS = 8.0
     # How many runs share the card. A run of the 7.5M rung peaks at about 13.7 GB and the
     # card has 96, and the step time says the bottleneck is kernel launches rather than
     # arithmetic, so runs overlap well. Nothing about any run's recipe changes. Lower this
@@ -185,11 +185,11 @@ def _():
     TASKS = ["kv_vargap", "kv_multikey", "multi_hop", "freq_sym", "span_copy"]
 
     # ---------------------------------------------------------------- the plan
-    # Tiers, in the order they earn their hours. Set TIERS to any subset of "1234567" to run
-    # fewer: tier 1 is the paper, and each tier after it closes one more of the objections
+    # Tiers, in the order they earn their hours. TIERS lists the ones to run.
+    # Tier 1 is the paper, and each tier after it closes one more of the objections
     # the earlier draft could not answer. Every block names its own size, probe, task
     # share, corpus and budget, so a tier can change one thing without disturbing another.
-    TIERS = "9"
+    TIERS = [10, 11, 12]
 
     PLAIN = ["global_last", "bkf_conv4"]
     FACTORIAL = ["global_last", "global_first", "bkl_conv4", "bkf_conv4"]
@@ -203,14 +203,18 @@ def _():
     WIDE_KINDS = ["kv_vargap", "multi_hop", "freq_sym", "span_copy"]
     WIDE_BANDS = [[1, 1], [2, 2], [3, 3], [4, 6], [7, 14], [15, 22], [23, 30],
                   [31, 34], [35, 40], [41, 64]]
+    # Cut on both sides of every predicted edge (2, 22, 30). All pairs of an item fall in
+    # one band, so a band past the edge leaves nothing for a model to rule out.
+    EDGE_BANDS = [[1, 1], [2, 2], [3, 3], [4, 14], [15, 20], [21, 22], [23, 24],
+                  [25, 28], [29, 30], [31, 32], [33, 40], [41, 64]]
 
     def block(tier, name, size, designs, seeds, probe="kv_vargap", task_rate=0.8,
               corpus="wikitext103", tokens=300_000_000, kinds=None, gap_max=16,
-              bands=None):
+              bands=None, gap_start=0):
         return {"tier": tier, "name": name, "size": size, "designs": designs,
                 "seeds": seeds, "probe": probe, "task_rate": task_rate,
                 "corpus": corpus, "tokens": tokens, "kinds": kinds,
-                "gap_max": gap_max, "bands": bands}
+                "gap_max": gap_max, "bands": bands, "gap_start": gap_start}
 
     PLAN = [
         # --- tier 1: the paper -------------------------------------------------
@@ -270,8 +274,7 @@ def _():
         # Which side of the binding carries the key. Predicted before running: binding
         # the keys alone gives the same window as binding both; binding the values alone
         # gives no lookup at any distance.
-        block(8, "X key side, value side", "s", ["bkf_conv4_konly", "bkf_conv4_vonly"],
-              [0, 1, 2, 3]),
+        # (moved to tier 12, where it runs next)
         # Four new seeds of the main design: more runs on the edge, and the first with
         # weights kept, so the surgery tests run on the model the paper is about.
         block(8, "Y main design again", "s", ["bkf_conv4"], [4, 5, 6, 7]),
@@ -308,8 +311,27 @@ def _():
         # time or something the run cannot do.
         block(9, "AG width 16, twice the budget", "s", ["bkf_conv16"], [0, 1, 2, 3],
               tokens=600_000_000),
+        # --- tier 10: the width-32 edge, by curriculum -------------------------
+        # Tier 9 trained on gaps up to 40 from the first step and dropped one task to
+        # make room; nothing learned, width 4 included. Here the first half is the main
+        # recipe unchanged, and only then does kv_vargap widen to 40. Predicted before
+        # running: edges at 30, 22 and 2, all inside the trained range.
+        block(10, "BA width 32, then wider", "s", ["bkf_conv32"], [0, 1, 2, 3],
+              tokens=600_000_000, gap_max=40, gap_start=16, bands=EDGE_BANDS),
+        block(10, "BB width 4 control", "s", ["bkf_conv4"], [0, 1],
+              tokens=600_000_000, gap_max=40, gap_start=16, bands=EDGE_BANDS),
+        block(10, "BC width 24, then wider", "s", ["bkf_conv24"], [0, 1, 2, 3],
+              tokens=600_000_000, gap_max=40, gap_start=16, bands=EDGE_BANDS),
+        # --- tier 11: how often does a run reach past its window? --------------
+        # One of three long width-16 runs answered past its edge by using both global
+        # layers. Four more seeds say whether that is rare.
+        block(11, "CA width 16, more seeds", "s", ["bkf_conv16"], [4, 5, 6, 7],
+              tokens=600_000_000),
+        # --- tier 12: which side of the binding carries the key ----------------
+        block(12, "DA key side, value side", "s", ["bkf_conv4_konly", "bkf_conv4_vonly"],
+              [0, 1, 2, 3]),
     ]
-    PLAN = [b for b in PLAN if str(b["tier"]) in TIERS]
+    PLAN = [b for b in PLAN if b["tier"] in TIERS]
 
     # Tier 6 trains nothing. Released hybrid models of half a billion to three billion
     # parameters are measured on the same distance axis, which is the only way the scale
@@ -317,7 +339,7 @@ def _():
     # sandbox, but it can be read in an hour. Full-attention models of about the same size
     # are measured beside them, because a profile with no edge only means something next
     # to one that has an edge.
-    RELEASED = "6" in TIERS
+    RELEASED = 6 in TIERS
 
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
     _n = sum(len(b["designs"]) * len(b["seeds"]) for b in PLAN)
@@ -430,7 +452,7 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
             tag += f"_{b['tokens'] // 1_000_000}M"
         kinds = TASKS if probe == "kv_vargap" else [probe, "kv_vargap"]
         if b.get("gap_max", 16) != 16:
-            tag += f"_g{b['gap_max']}"
+            tag += f"_g{b['gap_max']}" + ("c" if b.get("gap_start") else "")
         if b.get("kinds"):
             kinds = list(b["kinds"])
             tag += f"_mix{len(kinds)}"
@@ -440,6 +462,7 @@ def _(BAND_ITEMS, BATCH, EVAL_ITEMS, EVAL_LENGTHS, OUT, PLAN, SEQ_LEN, STEPS, ST
                           "seq_len": SEQ_LEN, "batch": BATCH, "steps": steps,
                           "task_rate": b["task_rate"], "task_kinds": kinds,
                           "gap_max": b.get("gap_max", 16),
+                          "gap_start": b.get("gap_start", 0),
                           "train_queries": TRAIN_QUERIES, "probe_kind": probe,
                           "dense_early": True,
                           "eval_every": max(500, steps // 12), "eval_items": 256,
