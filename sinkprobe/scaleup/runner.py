@@ -155,11 +155,19 @@ def run_job(spec: Dict) -> Dict:
     train_w = ByteWindows(corpus["train"], seed=spec["train"].get("seed", 0))
     val_w = ByteWindows(corpus["val"], seed=1234)
 
+    started = time.time()
+    store = ResultStore(**(spec.get("store") or {})) if spec.get("persist", True) else None
+    # A run that starts from another run's weights names the parent's file in the store.
+    # It is fetched once and kept beside the results, so a resumed run does not need it.
+    parent = spec.get("parent")
+    if parent:
+        local = out_dir / "parents" / parent
+        if not local.exists() and (store is None or store.get(parent, local) is None):
+            raise FileNotFoundError(f"parent weights {parent} are not in the store")
+        spec["train"]["init_from"] = str(local)
     cfg = TrainConfig(**spec["train"])
     ckpt_dir = out_dir / "ckpt" / spec["tag"]
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    started = time.time()
-    store = ResultStore(**(spec.get("store") or {})) if spec.get("persist", True) else None
     record, model = train(cfg, train_w, val_w, device=device, ckpt_dir=ckpt_dir,
                           verbose=spec.get("verbose", True), store=store, tag=spec["tag"],
                           ckpt_sync_mb=spec.get("ckpt_sync_mb", 200),
@@ -232,6 +240,9 @@ def run_job(spec: Dict) -> Dict:
     record["forward_cost"] = forward_cost(model, device, oh.get("lengths", lengths),
                                           oh.get("batch", 4), amp=cfg.amp,
                                           vocab_size=record["model_config"]["vocab_size"])
+    if parent:
+        record["parent"] = parent
+        record["train_config"]["init_from"] = parent      # the name, not this disk's path
     record.update({"tag": spec["tag"], "size": cfg.size, "design": cfg.design,
                    "seed": cfg.seed, "corpus": corpus["source"],
                    "job_seconds": round(time.time() - started, 1),

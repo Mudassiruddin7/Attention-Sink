@@ -51,6 +51,18 @@ class TrainConfig:
     # recipe unchanged and no task has to be dropped for length.
     gap_start: int = 0
     widen_at: float = 0.5
+    # Widening on competence instead of on a fixed step. With widen_on above zero,
+    # kv_vargap stays at gap_start until the run answers at least widen_on of the pairs
+    # its window can reach, on two checks in a row, and widen_at is not used. The fixed
+    # point widened widths 24 and 32 before either had learned anything.
+    widen_on: float = 0.0
+    widen_check_every: int = 250
+    widen_items: int = 128
+    # Start from another run's weights. A narrower binder's taps keep their offsets and
+    # the new, farther taps start at zero, so on its first step the grown model computes
+    # exactly what its parent did.
+    init_from: str = ""
+    track_gaps: bool = False             # accuracy per gap at every reading
     train_queries: int = 8               # queries per training item, for a denser signal
     eval_every: int = 500
     eval_items: int = 128
@@ -115,6 +127,7 @@ class Mixture:
             if task.required_length() <= cfg.seq_len:
                 self.tasks.append(task)
         self.turn = 0
+        self.widened_at: Optional[int] = None     # set by the training loop when widen_on
 
     def skipped(self) -> List[str]:
         keep = {t.cfg.kind for t in self.tasks}
@@ -123,9 +136,12 @@ class Mixture:
     def gap_now(self, step: Optional[int]) -> int:
         """Widest gap kv_vargap draws at this step. No step means the final setting."""
         c = self.cfg
-        if c.gap_start and step is not None and step < c.widen_at * c.steps:
-            return c.gap_start
-        return c.gap_max
+        if not c.gap_start or step is None:
+            return c.gap_max
+        if c.widen_on > 0:
+            on = self.widened_at is not None and step >= self.widened_at
+            return c.gap_max if on else c.gap_start
+        return c.gap_start if step < c.widen_at * c.steps else c.gap_max
 
     def next_batch(self, step: Optional[int] = None) -> Dict[str, torch.Tensor]:
         if self.cfg.gap_start and not self.cfg.easy:
@@ -150,12 +166,13 @@ class Mixture:
 def quick_accuracy(model, task: LongContextTask, length: int, n_items: int, device: str,
                    batch: int = 32, amp: bool = True,
                    rng: Optional[np.random.Generator] = None,
-                   reach: Optional[int] = None):
+                   reach: Optional[int] = None, by_gap: Optional[Dict] = None):
     """Exact match on held-out items, markers barred from the prediction.
 
     With `reach` given, the same pass also returns accuracy with the key inside the
     binder's window and with it beyond, which costs nothing extra and is what tells a
-    short-range shortcut apart from a lookup while a run is still going.
+    short-range shortcut apart from a lookup while a run is still going. A dict passed as
+    `by_gap` is filled with [hits, seen] per gap.
     """
     model.eval()
     rng = rng or np.random.default_rng(0)
@@ -175,6 +192,11 @@ def quick_accuracy(model, task: LongContextTask, length: int, n_items: int, devi
         ok = (pred == want)
         hits += int(ok.sum())
         seen += int(pred.numel())        # scored positions, not items: one item can hold several
+        if by_gap is not None:
+            for g, hit in zip(b["answer_gap"].flatten().tolist(), ok.flatten().tolist()):
+                cell = by_gap.setdefault(int(g), [0, 0])
+                cell[0] += int(hit)
+                cell[1] += 1
         if reach is not None:
             inside = (b["answer_gap"].to(device) <= reach)
             k_in += int((ok & inside).sum())
@@ -228,6 +250,35 @@ def bits_per_byte(model, windows: ByteWindows, length: int, n_windows: int, devi
     return total / max(1, count) / math.log(2)
 
 
+def load_grown(model: torch.nn.Module, path) -> Dict:
+    """Load another run's weights, widening any binder whose window is narrower.
+
+    A causal convolution kernel holds its farthest offset first and the current position
+    last, so a narrow kernel goes at the end of the wide one and the taps in front of it,
+    the offsets the parent could not reach, start at zero. Nothing else may differ: a
+    mismatch anywhere else is an error rather than something to paper over.
+    """
+    src = torch.load(path, map_location="cpu", weights_only=True)
+    own = model.state_dict()
+    if set(src) != set(own):
+        raise ValueError(f"{path} does not fit this model: missing "
+                         f"{sorted(set(own) - set(src))[:4]}, unexpected "
+                         f"{sorted(set(src) - set(own))[:4]}")
+    grown = {}
+    for k, v in src.items():
+        want = own[k]
+        if v.shape != want.shape:
+            if not (".bind_" in k and k.endswith("conv.weight") and v.ndim == 3
+                    and v.shape[:2] == want.shape[:2] and v.shape[2] < want.shape[2]):
+                raise ValueError(f"{k}: {tuple(v.shape)} cannot become {tuple(want.shape)}")
+            pad = want.shape[2] - v.shape[2]
+            v = torch.cat([torch.zeros(*v.shape[:2], pad, dtype=v.dtype), v], dim=2)
+            grown[k] = [int(v.shape[2] - pad), int(v.shape[2])]
+        own[k] = v.to(want.dtype)
+    model.load_state_dict(own)
+    return grown
+
+
 def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows,
           device: str = "cuda", ckpt_dir: Optional[Path] = None, verbose: bool = True,
           store=None, tag: str = "", ckpt_sync_mb: int = 200,
@@ -260,16 +311,24 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
     if ckpt_path and not ckpt_path.exists() and store is not None and tag:
         if getattr(store, "get", None) and store.get(f"{tag}.state.pt", ckpt_path):
             print(f"pulled an unfinished {tag} back from the store", flush=True)
+    widened_at, grown = None, None
     if ckpt_path and ckpt_path.exists():
         state = torch.load(ckpt_path, map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         start_step, curve = state["step"], state["curve"]
+        widened_at, grown = state.get("widened_at"), state.get("grown")
         if verbose:
             print(f"resumed {cfg.design}/{cfg.size} at step {start_step}", flush=True)
+    elif cfg.init_from:
+        grown = load_grown(model, cfg.init_from)
+        if verbose:
+            print(f"started from {Path(cfg.init_from).name}"
+                  + (f", taps widened {grown}" if grown else ""), flush=True)
 
     rng = np.random.default_rng(10_000 + cfg.seed + start_step)
     mix = Mixture(cfg, train_windows, rng)
+    mix.widened_at = widened_at
     probe_cfg = (easy_config(cfg.probe_kind) if cfg.easy
                  else study_config(cfg.probe_kind, gap_max=cfg.gap_max))
     probe = LongContextTask(probe_cfg, val_windows)
@@ -287,6 +346,14 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
         # a window wider than the training range shows its edge.
         if not (probe.cfg.gap_min <= reach < probe.cfg.gap_max):
             reach = None
+    # The competence check for widen_on: items whose gaps all sit inside both the window
+    # and the range trained so far, so a run passes it only once the lookup works.
+    short, streak = None, 0
+    if cfg.widen_on > 0 and cfg.gap_start and not cfg.easy:
+        from .tasks import gap_band_config
+        full = binder_reach(cfg.design)
+        top = cfg.gap_start if full is None else max(1, min(full, cfg.gap_start))
+        short = LongContextTask(gap_band_config("kv_vargap", 1, top), val_windows)
     marks = set(eval_steps(cfg.steps)) if cfg.dense_early else set()
     if verbose and mix.skipped():
         print(f"tasks that do not fit at {cfg.seq_len} tokens: {mix.skipped()}", flush=True)
@@ -306,6 +373,7 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
                     "train_config": cfg.to_dict(), "arch": acfg.to_dict(),
                     "params": model.n_params(), "curve": curve,
                     "tokens_seen": cfg.tokens_per_step() * at_step,
+                    "widened_at": mix.widened_at,
                     "minutes": round((time.time() - t0) / 60, 1)}
         where = (ckpt_dir or Path(".")) / f"{tag}.partial.json"
         where.parent.mkdir(parents=True, exist_ok=True)
@@ -323,7 +391,9 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
         if not ckpt_path:
             return
         torch.save({"model": model.state_dict(), "opt": opt.state_dict(),
-                    "step": at_step, "curve": curve}, ckpt_path)
+                    "step": at_step, "curve": curve, "widened_at": mix.widened_at,
+                    "grown": grown},
+                   ckpt_path)
         (ckpt_path.parent / "progress.json").write_text(
             json.dumps({"step": at_step, "steps": cfg.steps,
                         "fraction": round(at_step / max(1, cfg.steps), 4),
@@ -333,10 +403,11 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
         for step in range(start_step, cfg.steps + 1):
             if step % cfg.eval_every == 0 or step in marks or step == cfg.steps:
                 acc = a_in = a_out = None
+                gaps = {} if cfg.track_gaps else None
                 if probe is not None:
                     acc, a_in, a_out = quick_accuracy(
                         model, probe, cfg.seq_len, cfg.eval_items, device, amp=cfg.amp,
-                        rng=np.random.default_rng(777), reach=reach)
+                        rng=np.random.default_rng(777), reach=reach, by_gap=gaps)
                 bpb = bits_per_byte(model, val_windows, cfg.seq_len, 16, device,
                                     amp=cfg.amp, rng=np.random.default_rng(778))
                 curve.append({"step": step, "kv_accuracy": acc,
@@ -344,6 +415,11 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
                               "reach": reach,
                               "bits_per_byte": round(bpb, 4),
                               "minutes": round((time.time() - t0) / 60, 1)})
+                if cfg.gap_start:
+                    curve[-1]["gap_now"] = mix.gap_now(step)
+                if gaps:
+                    curve[-1]["by_gap"] = {str(g): round(h / n, 3)
+                                           for g, (h, n) in sorted(gaps.items())}
                 if verbose:
                     shown = "n/a" if acc is None else f"{acc:.3f}"
                     # Either side can be empty: a configuration whose gaps all fall on
@@ -358,6 +434,18 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
                 _keep_partial(step)
             if step == cfg.steps:
                 break
+            if (short is not None and mix.widened_at is None
+                    and step % cfg.widen_check_every == 0):
+                now, _, _ = quick_accuracy(model, short, cfg.seq_len, cfg.widen_items,
+                                           device, amp=cfg.amp,
+                                           rng=np.random.default_rng(779), reach=None)
+                streak = streak + 1 if now >= cfg.widen_on else 0
+                if streak >= 2:
+                    mix.widened_at = step
+                    if verbose:
+                        print(f"[{cfg.design}/{cfg.size}] step {step:6d} answered {now:.3f}"
+                              f" inside the window, widening to gap {cfg.gap_max}",
+                              flush=True)
 
             for g in opt.param_groups:
                 g["lr"] = lr_at(step, cfg)
@@ -396,6 +484,7 @@ def train(cfg: TrainConfig, train_windows: ByteWindows, val_windows: ByteWindows
                                  if device == "cuda" else None),
               "wall_minutes": round((time.time() - t0) / 60, 1),
               "skipped_tasks": mix.skipped(), "binder_reach": reach,
+              "widened_at": mix.widened_at, "grown_taps": grown,
               "eval_marks": sorted(marks) if marks else None}
     _save(cfg.steps)
     return record, model
